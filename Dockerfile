@@ -1,24 +1,10 @@
-FROM ubuntu:16.04 AS freebsd-cross-devenv
-LABEL maintainer="mskalski13@gmail.com"
-
-RUN apt-get -y update && \
-    apt-get -y install build-essential m4 bison flex git vim file \
-               libtool automake autoconf autogen pkg-config mc bmake \
-               git texinfo \
-               libgmp-dev libmpc-dev libmpfr-dev libbabeltrace-dev && \
-    apt-get clean
-
-ADD tools    /usr/local/bin/
-ADD scripts  /root/
-ADD scripts  /etc/skel/
-
 # Create builder image
 FROM freebsd-cross-devenv AS freebsd_cross_builder
 LABEL maintainer="mskalski13@gmail.com"
 
 ARG PREFIX=/freebsd
 ARG TARGET_ARCH=aarch64
-ARG TARGET=${TARGET_ARCH}-pc-freebsd12
+ARG TARGET=${TARGET_ARCH}-pc-freebsd12.1
 
 ADD freebsd ${PREFIX}
 RUN mkdir -p {PREFIX}/bin
@@ -91,7 +77,7 @@ LABEL maintainer="mskalski13@gmail.com"
 
 ARG PREFIX=/freebsd
 ARG TARGET_ARCH=aarch64
-ARG TARGET=${TARGET_ARCH}-pc-freebsd12
+ARG TARGET=${TARGET_ARCH}-pc-freebsd12.1
 
 COPY --from=freebsd_cross_builder $PREFIX $PREFIX
 

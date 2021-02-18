@@ -1,6 +1,6 @@
 #!/bin/sh
 
-default_tag='freebsd-aarch64-cross-build:12.0'
+default_tag='freebsd-aarch64-cross-build:12.1'
 
 usage()
 {
@@ -46,7 +46,8 @@ x() {
 x http://ftp.gnu.org/gnu/binutils/binutils-2.32.tar.gz
 x http://ftp.gnu.org/gnu/gcc/gcc-7.4.0/gcc-7.4.0.tar.xz
 x http://ftp.gnu.org/gnu/gdb/gdb-8.2.tar.gz
-x http://download.freebsd.org/ftp/releases/arm64/12.0-RELEASE/base.txz
+x http://download.freebsd.org/ftp/releases/arm64/12.1-RELEASE/base.txz
+#x http://download.freebsd.org/ftp/releases/arm64/12.0-RELEASE/base.txz
 #x http://download.freebsd.org/ftp/releases/arm64/12.0-RELEASE/src.txz
 
 
