@@ -1,16 +1,20 @@
 #!/bin/sh
 
-default_tag='freebsd-aarch64-cross-build:12.1'
+arch=${TARGET_ARCH:-amd64}
+version=${FREEBSD_VERSION:-12.1}
+vendor=${FREEBSD_VENDOR:-pc}
+target=${TARGET:-${arch}-${vendor}-freebsd${version}}
+tag=freebsd-${arch}-cross-build:${version}
 
 usage()
 {
   echo "$0 [-t tag [-t tag...] [docker build options]"
   echo ""
   echo "Docker args:"
-  echo "   TARGET_ARCH: target architecture (aarch64)"
-  echo "   TARGET:      target triplet (aarch64-pc-freebsd12)"
+  echo "   TARGET_ARCH: target architecture ($arch)"
+  echo "   TARGET:      target triplet ($arch-pc-freebsd12.1)"
   echo "   PREFIX:      install prefix (/freebsd)"
-  echo "   default tag: $default_tag"
+  echo "   default tag: $tag"
 }
 
 tags=''
@@ -23,6 +27,13 @@ while :; do
       tags="$tags $2"
       shift
       shift
+      ;;
+
+    [A-Z]*=*)
+      eval "$1" || {
+        echo "Invalid variable: $1" 1>&2
+        exit 1
+      }
       ;;
 
     --help)
@@ -38,17 +49,283 @@ while :; do
 done
 
 
-x() {
-    n=$(basename "$1")
-    [ -f "$n" ] && echo "$n already fetched" || wget -O "$n" "$1"
+mach="$arch"
+case $mach in
+  aarch64) mach=arm64 ;;
+esac
+
+
+
+getfile()
+{
+  # FIXME: add some verification
+  n="$2"
+  [ "$n" ] || n=`basename "$1"`
+  [ -f "$n" ] && echo "$n already fetched" || wget -O "$n" "$1"
 }
+
+sort_versions()
+{
+  local ver sort_flag
+  
+  [ "X$1" = "X--reverse" ] && sort_flag='-r'
+  for ver; do
+    echo "$ver"
+  done | sort -V $sort_flag 
+}
+
+version_greater()
+{
+  local first
+  first=`sort_versions "$@" | head -n 1`
+  [ "$1" != "$first" ]
+}
+
+version_less()
+{
+  local first
+  last=`sort_versions "$@" | tail -n 1`
+  [ "$1" != "$last" ]
+}
+
+URL_FREEBSD_ARCHIVE="ftp://ftp-archive.freebsd.org/pub/FreeBSD-Archive/old-releases"
+URL_FREEBSD_RELEASES="http://download.freebsd.org/ftp/releases"
+  
+# First version shipped as one txz archive. Before it was shipped as splitted tgz archive 
+FREEBSD_FIRST_TXZ_VERSION=9.0
+# First versiona vailable on regular server (not archive)
+FREEBSD_FIRST_RELEASES_VERSION=11.2
+# First version for which subdirectory is used
+FREEBSD_FIRST_ARCH_SUBDIR_VERSION=9.0
+# First version where ISO images are shipped compressed with xz
+FREEBSD_FIRST_ISO_XZ_VERSION=10.1 
+
+freebsd_target_from_arch()
+{
+  case "$1" in
+    aarch64)         echo arm64     ;;
+    arm|armv6|armv7) echo arm       ;;
+    powerpc*)        echo powerpc   ;;
+    *)               echo "$arch"   ;;
+  esac
+}
+
+freebsd_iso_filename()
+{
+  # constructs filename of iso image for given FreeBSD version and architecture
+  local arch ver branch target prefix suffix ext
+
+  arch="$1"
+  ver="$2"
+  branch="$3"
+  [ -z "$branch" ] && branch=RELEASE
+  suffix="$4"
+  ext="$5"
+
+  prefix="FreeBSD-"
+  case "$ver" in
+    8.0) prefix='' ;;
+    *)
+      version_less "$ver" "7.3" && prefix=''
+      [ -z "$suffix" ] && version_less "$ver" "5.3" && suffix='-disc2'
+      ;;
+  esac
+  [ -z "$suffix" ] && suffix=-disc1
+
+  case "$arch" in
+    arm*|aarch64)
+      [ -z "$ext" ]    && ext=".img.xz";
+      [ -z "$suffix" ] && suffix="-memstick"
+      ;;
+    *)
+      if [ -z "$ext" ]; then
+        if version_less "$ver" "$FREEBSD_FIRST_ISO_XZ_VERSION"; then
+          ext=".iso"
+        else
+          ext=".iso.xz"
+        fi
+      fi
+      ;;
+  esac
+
+  target=`freebsd_target_from_arch "$arch"`
+  if [ "$target" = "$arch" ]; then
+    echo "${prefix}${ver}-${branch}-${arch}${suffix}${ext}"
+  else
+    echo "${prefix}${ver}-${branch}-${target}-${arch}${suffix}${ext}"
+  fi 
+}
+
+freebsd_base_url()
+{
+  # Constructs URL for base binaries from FreeBSD archive needed for rootfs
+  # based on architecture, and freebsd version. Automatically determines availability
+  # of tgz/txz archive or need for getting whole iso image
+  local arch ver branch target format url_base url_path filename
+  
+  arch="$1"
+  ver="$2"
+  branch="$3"
+  [ -z "$branch" ] && branch=RELEASE
+  # required format - can be iso, txz, tgz* (the last one is splitted onto multiple files)
+  format="$4"
+  ext="$5"
+
+  target=`freebsd_target_from_arch "$arch"`
+
+  if [ -z "$format" ]; then
+    if version_less "$ver" "$FREEBSD_FIRST_TXZ_VERSION"; then
+      format=iso
+    else
+      format=txz
+    fi
+  fi
+
+  if version_less "$ver" "$FREEBSD_FIRST_RELEASES_VERSION"; then
+    url_base="$URL_FREEBSD_ARCHIVE"
+  else
+    url_base="$URL_FREEBSD_RELEASES"
+  fi
+
+  case "$format" in
+    iso)
+      if version_less "$ver" "$FREEBSD_FIRST_ARCH_SUBDIR_VERSION"; then
+        url_path="${target}/ISO-IMAGES/${ver}"
+      else
+        url_path="${target}/${arch}/ISO-IMAGES/${ver}"
+      fi
+      filename=`freebsd_iso_filename "$arch" "$ver" "$branch"`
+      ;;
+    *)
+      if version_less "$ver" "$FREEBSD_FIRST_ARCH_SUBDIR_VERSION"; then
+        url_path="${target}/${ver}-${branch}"
+      else
+        url_path="${target}/${arch}/${ver}-${branch}"
+      fi
+
+      if version_less "$ver" "$FREEBSD_FIRST_TXZ_VERSION"; then
+        filename='base/base.aa'
+      else
+        filename='base.txz'
+      fi
+  esac
+  
+  echo "${url_base}/${url_path}/${filename}"
+}
+
+
+extract_freebsd_rootfs()
+{
+  local filename="$1"
+  local destdir="$2"
+  local tmpfile tmpdir base absfilename absdestdir
+
+  mkdir -p "$destdir" || return
+
+  case "$filename" in
+    *.txz)
+      tar xJf "$filename" -C "$destdir" ./usr/include ./usr/lib ./lib ./usr/share/mk
+      ;;
+
+    *.tgz)
+      tar xzf "$filename" -C "$destdir" ./usr/include ./usr/lib ./lib ./usr/share/mk
+      ;;
+
+    *.iso|*iso.xz)
+      case "$filename" in
+        *.iso.xz)
+          base=`basename "$filename" .iso.xz`
+          tmpfile=`mktemp -t "${base}_XXXXXXXX.iso"`
+          echo "Decompressing ISO image to $tmpfile..." 1>&2
+          xz -dc "$filename" > "$tmpfile" || return
+          filename="$tmpfile"
+          ;;
+      esac
+
+      absfilename=`readlink -f "$filename"`
+      absdestdir=`readlink -f "$destdir"`
+
+      # Check if it is live iso cd or installation media
+      base_subdir=`7z l "$filename" | sed -ne 's:^.*  \([0-9]*\..*-RELEASE/base\)/base.aa:\1:p'`
+      [ -z "$base_subdir" ] && {
+        base_txz=`7z l "$filename" | sed -ne 's:^.*  \(usr/freebsd-dist/base.txz\):\1:p'`
+        [ -z "$base_txz" ] && base_txz=`7z l "$filename" | sed -ne 's:^.*  \([0-9]*\..*-RELEASE/base.txz\):\1:p'`
+      }
+      
+      if [ -n "$base_subdir" ]; then
+        # Extact all files to temporary directory, then untar then concatenated
+        echo "Extracting concatenated contents of $base_subdir from $filename..." 1>&2
+        tmpdir=`mktemp -td "tmpisoimage_XXXXXXXX"`
+        ( cd "$tmpdir" &&
+          7z x "$absfilename" "$base_subdir/"base.?? &&
+          echo "Found " `ls -l "${base_subdir}/"base.?? | wc -l` " parts in archive" 1>&2 && 
+          cat "${base_subdir}/"base.?? | tar xzf - -C "$absdestdir" ./usr/include ./usr/lib ./lib ./usr/share/mk
+        )
+        ret=$?
+        rm -rf "$tmpdir"
+      elif [ -n "$base_txz" ]; then
+        # Extract only txz file
+        echo "Extracting $base_txz from $filename..." 1>&2
+        7z x -so "$filename" "$base_txz" | tar xJf - -C "$destdir" ./usr/include ./usr/lib ./lib ./usr/share/mk
+      else
+        # Assume iso image contains live filesystem
+        usr_include=`7z l "$filename" | sed -ne 's:^.*  \(usr/include/\):\1:p' | uniq`
+        usr_lib=`7z l "$filename" | sed -ne 's:^.*  \(usr/lib/\):\1:p' | uniq`
+        if [ -z "${usr_include}${usr_lib}" ]; then
+          echo "Unrecognized ISO image contents" 1>&2
+          false
+        else 
+          echo "Extracting live filesystem from $filename..." 1>&2
+          7z x "$filename" -w "${destdir}" usr/include usr/lib lib usr/share/mk
+        fi
+      fi
+      ret=$?
+      [ -n "$tmpfile" ] && { echo "Removing temporary file $tmpfile..." 1>&2; rm -f "$tmpfile"; }
+      return $ret
+      ;;
+
+    *.aa)
+      # Assume first file from splitted files in directory
+      base=`echo "$filename" | sed 's/\.aa$//'`
+      cat "${base}".?? | tar xzf - -C "$destdir" ./usr/include ./usr/lib ./lib ./usr/share/mk
+      ;;
+      
+    *)
+      echo "Unrecognized file type: $filename" 1>&2
+      return 1
+      ;;
+  esac
+}
+
+
+freebsd_iso_filename aarch64 12.2 
+freebsd_iso_filename powerpc 6.3
+freebsd_iso_filename i386    6.4
+freebsd_iso_filename alpha   5.0
+freebsd_iso_filename alpha   5.2.1 "" -minidisc
+
+freebsd_base_url aarch64 12.1
+freebsd_base_url powerpc 6.3
+freebsd_base_url i386    6.4
+freebsd_base_url amd64   13.0
+freebsd_base_url amd64   9.0
+freebsd_base_url amd64   9.1
+
+freebsd_base_url powerpc 6.2 RELEASE txz
+
+# Extract
+if [ "$#" -ge 2 ]; then
+  extract_freebsd_rootfs "$@"
+fi
+
+exit 0
 
 x http://ftp.gnu.org/gnu/binutils/binutils-2.32.tar.gz
 x http://ftp.gnu.org/gnu/gcc/gcc-7.4.0/gcc-7.4.0.tar.xz
 x http://ftp.gnu.org/gnu/gdb/gdb-8.2.tar.gz
-x http://download.freebsd.org/ftp/releases/arm64/12.1-RELEASE/base.txz
-#x http://download.freebsd.org/ftp/releases/arm64/12.0-RELEASE/base.txz
-#x http://download.freebsd.org/ftp/releases/arm64/12.0-RELEASE/src.txz
+x http://download.freebsd.org/ftp/releases/$mach/12.1-RELEASE/base.txz "$mach-freebsd12.1-RELEASE-base.txz"
+#x http://download.freebsd.org/ftp/releases/$mach/12.0-RELEASE/base.txz
+#x http://download.freebsd.org/ftp/releases/$mach/12.0-RELEASE/src.txz
 
 
 
@@ -59,7 +336,7 @@ mkdir -p freebsd
 ) || return 1
 
 if [ "X$tags" = "X" ]; then
-  tag_opts="-t $default_tag"
+  tag_opts="-t $tag"
 else
   tag_opts=`for tag in $tags; do echo "-t $tag"; done`
 fi

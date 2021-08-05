@@ -3,7 +3,7 @@ FROM freebsd-cross-devenv AS freebsd_cross_builder
 LABEL maintainer="mskalski13@gmail.com"
 
 ARG PREFIX=/freebsd
-ARG TARGET_ARCH=aarch64
+ARG TARGET_ARCH=amd64
 ARG TARGET=${TARGET_ARCH}-pc-freebsd12.1
 
 ADD freebsd ${PREFIX}
