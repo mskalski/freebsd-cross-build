@@ -5,7 +5,8 @@ RUN apt-get -y update && \
     apt-get -y install build-essential m4 bison flex git vim file \
                libtool automake autoconf autogen pkg-config mc bmake \
                git texinfo \
-               libgmp-dev libmpc-dev libmpfr-dev libbabeltrace-dev && \
+               libgmp-dev libmpc-dev libmpfr-dev libbabeltrace-dev \
+               libexpat1-dev && \
     apt-get clean
 
 ADD tools    /usr/local/bin/
@@ -16,9 +17,32 @@ ADD scripts  /etc/skel/
 FROM freebsd-cross-devenv AS freebsd_cross_builder
 LABEL maintainer="mskalski13@gmail.com"
 
-ARG PREFIX=/freebsd
-ARG TARGET_ARCH=aarch64
-ARG TARGET=${TARGET_ARCH}-pc-freebsd12
+ARG FBSD_VERSION=15.2
+ARG FBSD_ARCH=amd64
+ARG FBSD_MIRROR=https://archive.freebsd.org/old-releases
+
+ARG TARGET=${FBSD_ARCH}-pc-freebsd${FBSD_VERSION}
+
+# Some ideas from https://github.com/MrDOS/freebsd-cross-build
+
+# URL of base.txz file. By default it is as below, 
+#ARG FBSD_BASE_URL=${FBSD_MIRROR}/${FBSD_ARCH}/${FBSD_VERSION}-RELEASE/base.txz
+ARG FBSD_BASE_URL=""
+# URL of whole install disk, it may be easier to download full ISO fimage and extract
+# data from it, instead of series of base.?? files and combining them as for older FreeBSD releases
+#ARG FBSD_ISO_URL=${FBSD_MIRROR}/${FBSD_ARCH}/${FBSD_VERSION}/${FBSD_VERSION}-RELEASE-${FBSD_ARCH}-disc1.iso
+ARG FBSD_ISO_URL=""
+
+# Name of FreeBSD archive, by default it is taken from BASE or ISO URL. If set and file is present,
+# it is not downloaded from URL
+ARG FBSD_ARCHIVE_FILE=""
+
+# Directory to install compiler, include files and libraries
+ARG PREFIX="/usr"
+
+ARG SYSROOT="${PREFIX}/${TARGET}"
+
+ARG SRCDIR="${PREFIX}/src"
 
 ADD freebsd ${PREFIX}
 RUN mkdir -p {PREFIX}/bin
@@ -58,12 +82,12 @@ RUN \
     LD_LIBRARY_PATH=${PREFIX}/lib make -j10  && \
     make install
 
-ADD gdb-8.2.tar.gz /src/
+ADD gdb-11.2.tar.xz /src/
 # Create cross-GDB
 RUN ( \
     export PATH="${PREFIX}/bin:${PATH}" && \
-    mkdir -p /src/gdb-8.2/build && \
-    cd /src/gdb-8.2/build && \
+    mkdir -p /src/gdb-11.2/build && \
+    cd /src/gdb-11.2/build && \
     ../configure --target=${TARGET} --prefix=${PREFIX} \
                  --enable-libssp --disable-libquadmath && \
     LD_LIBRARY_PATH=${PREFIX}/lib make -j10  && \
@@ -71,13 +95,16 @@ RUN ( \
 
 RUN \
     find ${PREFIX} -type f -executable -a '!' -type l | xargs file | grep 'ELF.*executable' | sed 's/:.*$//' | xargs strip || true
-    
+
 # Finally compile GDB for remote debugging using crosscompiler just created
 RUN ( \
     export PATH="${PREFIX}/bin:${PATH}" && \
-    mkdir -p /src/gdb-8.2/build-${TARGET} && \
-    cd /src/gdb-8.2/build-${TARGET} && \
-    ../configure --host=${TARGET} --prefix=${PREFIX}/${TARGET}/sysroot \
+    mkdir -p /src/gdb-11.2/build-${TARGET} && \
+    cd /src/gdb-11.2/build-${TARGET} && \
+    CFLAGS=-std=c11 \
+    ../configure --host=${TARGET} \
+                 --build=x86_64-linux-gnu \
+                 --prefix=${PREFIX}/${TARGET}/sysroot \
                  --enable-libssp --disable-libquadmath && \
     LD_LIBRARY_PATH=${PREFIX}/lib make -j10  && \
     make install; \
@@ -90,8 +117,8 @@ FROM freebsd-cross-devenv
 LABEL maintainer="mskalski13@gmail.com"
 
 ARG PREFIX=/freebsd
-ARG TARGET_ARCH=aarch64
-ARG TARGET=${TARGET_ARCH}-pc-freebsd12
+ARG TARGET_ARCH=amd64
+ARG TARGET=${TARGET_ARCH}-pc-freebsd12.1
 
 COPY --from=freebsd_cross_builder $PREFIX $PREFIX
 
